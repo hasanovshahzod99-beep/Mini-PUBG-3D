@@ -4,17 +4,20 @@ extends Node3D
 const BOT_COUNT := 50
 const MAP_SIZE := 180.0
 const PLAYER_SPEED := 7.0
+const JUMP_FORCE := 8.0
 
 var bots: Array[CharacterBody3D] = []
 var player: CharacterBody3D
 var camera: Camera3D
 var hud: Label
+var controls: CanvasLayer
 
 var hp := 100
 var ammo := 30
 var kills := 0
 var zone_radius := 85.0
 var gravity := 20.0
+var mobile_direction := Vector2.ZERO
 
 func _ready() -> void:
     randomize()
@@ -22,26 +25,27 @@ func _ready() -> void:
     create_player()
     create_bots()
     create_hud()
+    create_mobile_controls()
 
 func create_world() -> void:
     var ground := StaticBody3D.new()
     ground.name = "Ground"
 
-    var ground_mesh := MeshInstance3D.new()
+    var mesh := MeshInstance3D.new()
     var plane := BoxMesh.new()
-    plane.size = Vector3(MAP_SIZE, 1.0, MAP_SIZE)
-    ground_mesh.mesh = plane
+    plane.size = Vector3(MAP_SIZE, 1, MAP_SIZE)
+    mesh.mesh = plane
 
-    var ground_mat := StandardMaterial3D.new()
-    ground_mat.albedo_color = Color(0.25, 0.48, 0.22)
-    ground_mesh.material_override = ground_mat
-    ground.add_child(ground_mesh)
+    var mat := StandardMaterial3D.new()
+    mat.albedo_color = Color(0.25, 0.48, 0.22)
+    mesh.material_override = mat
+    ground.add_child(mesh)
 
-    var ground_collision := CollisionShape3D.new()
-    var ground_shape := BoxShape3D.new()
-    ground_shape.size = plane.size
-    ground_collision.shape = ground_shape
-    ground.add_child(ground_collision)
+    var collision := CollisionShape3D.new()
+    var shape := BoxShape3D.new()
+    shape.size = plane.size
+    collision.shape = shape
+    ground.add_child(collision)
 
     add_child(ground)
 
@@ -52,11 +56,7 @@ func create_world() -> void:
 
     for i in range(30):
         var house := StaticBody3D.new()
-        house.position = Vector3(
-            randf_range(-75.0, 75.0),
-            2.0,
-            randf_range(-75.0, 75.0)
-        )
+        house.position = Vector3(randf_range(-75, 75), 2, randf_range(-75, 75))
 
         var house_mesh := MeshInstance3D.new()
         var box := BoxMesh.new()
@@ -68,11 +68,11 @@ func create_world() -> void:
         house_mesh.material_override = material
         house.add_child(house_mesh)
 
-        var collision := CollisionShape3D.new()
-        var shape := BoxShape3D.new()
-        shape.size = box.size
-        collision.shape = shape
-        house.add_child(collision)
+        var house_collision := CollisionShape3D.new()
+        var house_shape := BoxShape3D.new()
+        house_shape.size = box.size
+        house_collision.shape = house_shape
+        house.add_child(house_collision)
 
         add_child(house)
 
@@ -112,11 +112,7 @@ func create_bots() -> void:
     for i in range(BOT_COUNT):
         var bot := CharacterBody3D.new()
         bot.name = "Bot_%d" % i
-        bot.position = Vector3(
-            randf_range(-75.0, 75.0),
-            1.0,
-            randf_range(-75.0, 75.0)
-        )
+        bot.position = Vector3(randf_range(-75, 75), 1, randf_range(-75, 75))
 
         var body := MeshInstance3D.new()
         body.mesh = CapsuleMesh.new()
@@ -144,17 +140,34 @@ func create_hud() -> void:
     layer.add_child(hud)
     update_hud()
 
-func update_hud() -> void:
-    if hud:
-        hud.text = "MINI PUBG 3D\nHP: %d\nПатроны: %d\nУбийства: %d\nБотов: %d" % [
-            hp, ammo, kills, bots.size()
-        ]
+func create_mobile_controls() -> void:
+    controls = load("res://mobile_controls.gd").new()
+    add_child(controls)
+
+    controls.move_changed.connect(_on_move_changed)
+    controls.fire_pressed.connect(shoot)
+    controls.jump_pressed.connect(jump)
+    controls.reload_pressed.connect(reload_weapon)
+
+func _on_move_changed(direction: Vector2) -> void:
+    mobile_direction = direction
+
+func jump() -> void:
+    if player and player.is_on_floor():
+        player.velocity.y = JUMP_FORCE
+
+func reload_weapon() -> void:
+    ammo = 30
+    update_hud()
 
 func _physics_process(delta: float) -> void:
     if player == null:
         return
 
     var direction := Vector3.ZERO
+
+    direction.x = mobile_direction.x
+    direction.z = mobile_direction.y
 
     if Input.is_key_pressed(KEY_W):
         direction.z -= 1
@@ -172,7 +185,7 @@ func _physics_process(delta: float) -> void:
 
     if not player.is_on_floor():
         player.velocity.y -= gravity * delta
-    else:
+    elif player.velocity.y < 0:
         player.velocity.y = 0
 
     player.move_and_slide()
@@ -183,8 +196,7 @@ func _physics_process(delta: float) -> void:
         if not is_instance_valid(bot):
             continue
 
-        var target := player.global_position
-        var bot_direction := target - bot.global_position
+        var bot_direction := player.global_position - bot.global_position
         bot_direction.y = 0
 
         if bot_direction.length() > 2:
@@ -207,6 +219,10 @@ func _input(event: InputEvent) -> void:
     if event is InputEventKey and event.pressed and not event.echo:
         if event.keycode == KEY_SPACE:
             shoot()
+        elif event.keycode == KEY_R:
+            reload_weapon()
+        elif event.keycode == KEY_UP:
+            jump()
 
 func shoot() -> void:
     if ammo <= 0:
@@ -221,10 +237,9 @@ func shoot() -> void:
         if not is_instance_valid(bot):
             continue
 
-        var d := camera.global_position.distance_to(bot.global_position)
-
-        if d < best_distance:
-            best_distance = d
+        var distance := camera.global_position.distance_to(bot.global_position)
+        if distance < best_distance:
+            best_distance = distance
             best_bot = bot
 
     if best_bot != null:
@@ -233,3 +248,9 @@ func shoot() -> void:
         kills += 1
 
     update_hud()
+
+func update_hud() -> void:
+    if hud:
+        hud.text = "MINI PUBG 3D\nHP: %d\nПатроны: %d\nУбийства: %d\nБотов: %d" % [
+            hp, ammo, kills, bots.size()
+        ]
